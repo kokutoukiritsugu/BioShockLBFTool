@@ -1,7 +1,12 @@
 .idea
-out
-BS_LBF.cfg
-BS_LBF.exe
-BS_LBF.idb
-BS_LBF.idp
+.vs/
+bin/
+obj/
+build/
+cmake-build-debug
+*.exe
+*.pdb
+*.user
+*.suo
 *.lbf
+Localized*
