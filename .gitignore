@@ -10,3 +10,7 @@ cmake-build-debug
 *.suo
 *.lbf
 Localized*
+bs1/
+bs1r/
+bs2/
+bs2r/

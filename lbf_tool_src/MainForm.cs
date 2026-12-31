@@ -9,6 +9,8 @@ namespace BioShockLbfViewer
 {
     public class MainForm : Form
     {
+        private const string BaseWindowTitle = "BioShock LBF Tool & Viewer (BS1 / BS1R / BS2 / BS2R)";
+
         private LbfArchive _archive;
         private LbfArchive _refArchive;
         private Dictionary<string, string> _refMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -24,6 +26,8 @@ namespace BioShockLbfViewer
         private ToolStripButton _btnOpen;
         private ToolStripButton _btnSave;
         private ToolStripButton _btnSaveAs;
+        private ToolStripButton _btnUnpackDir;
+        private ToolStripButton _btnPackDir;
         private ToolStripButton _btnLoadRef;
         private ToolStripButton _btnExportCsv;
         private ToolStripButton _btnImportCsv;
@@ -55,9 +59,16 @@ namespace BioShockLbfViewer
         {
             InitializeUi();
 
-            if (!string.IsNullOrEmpty(initialLbfPath) && File.Exists(initialLbfPath))
+            if (!string.IsNullOrEmpty(initialLbfPath))
             {
-                LoadArchive(initialLbfPath);
+                if (File.Exists(initialLbfPath))
+                {
+                    LoadArchive(initialLbfPath);
+                }
+                else if (Directory.Exists(initialLbfPath))
+                {
+                    PackDirectoryInteractive(initialLbfPath);
+                }
             }
         }
 
@@ -67,9 +78,9 @@ namespace BioShockLbfViewer
 
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
-            Text = "BioShock LBF Viewer & Editor (.NET 4.8)";
-            ClientSize = new Size(1320, 740);
-            MinimumSize = new Size(920, 540);
+            Text = BaseWindowTitle;
+            ClientSize = new Size(1340, 740);
+            MinimumSize = new Size(940, 540);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9F);
             AllowDrop = true;
@@ -94,11 +105,11 @@ namespace BioShockLbfViewer
             _toolStrip.Padding = new Padding(4, 1, 4, 1);
 
             _btnOpen = new ToolStripButton("打开 LBF");
-            _btnOpen.ToolTipText = "打开 .lbf 文件 (Ctrl+O)";
+            _btnOpen.ToolTipText = "打开 BS1 / BS1R / BS2 / BS2R 的 .lbf 文件 (Ctrl+O)";
             _btnOpen.Click += delegate { OpenArchiveDialog(); };
 
             _btnSave = new ToolStripButton("保存 LBF");
-            _btnSave.ToolTipText = "保存到当前 .lbf (Ctrl+S)";
+            _btnSave.ToolTipText = "按原版本格式保存到当前 .lbf (Ctrl+S)";
             _btnSave.Enabled = false;
             _btnSave.Click += delegate { SaveArchive(false); };
 
@@ -106,8 +117,17 @@ namespace BioShockLbfViewer
             _btnSaveAs.Enabled = false;
             _btnSaveAs.Click += delegate { SaveArchive(true); };
 
+            _btnUnpackDir = new ToolStripButton("解包到目录");
+            _btnUnpackDir.ToolTipText = "将当前打开的 LBF 解包为独立的本地化文本文件";
+            _btnUnpackDir.Enabled = false;
+            _btnUnpackDir.Click += delegate { UnpackCurrentArchiveDialog(); };
+
+            _btnPackDir = new ToolStripButton("从目录打包");
+            _btnPackDir.ToolTipText = "选择一个解包目录重新打包生成 .lbf (自动识别 1代/2代 格式)";
+            _btnPackDir.Click += delegate { PackDirectoryDialog(); };
+
             _btnLoadRef = new ToolStripButton("加载对照 LBF(英文)");
-            _btnLoadRef.ToolTipText = "加载英文版 Localizedint.lbf 作为对照原文列（按文件名去后缀自动匹配）";
+            _btnLoadRef.ToolTipText = "加载英文版 Localizedint.lbf 作为对照原文列（支持全部 4 个版本，按文件名去后缀自动匹配）";
             _btnLoadRef.Enabled = false;
             _btnLoadRef.Click += delegate { LoadReferenceArchiveDialog(); };
 
@@ -128,6 +148,9 @@ namespace BioShockLbfViewer
             _toolStrip.Items.Add(_btnOpen);
             _toolStrip.Items.Add(_btnSave);
             _toolStrip.Items.Add(_btnSaveAs);
+            _toolStrip.Items.Add(new ToolStripSeparator());
+            _toolStrip.Items.Add(_btnUnpackDir);
+            _toolStrip.Items.Add(_btnPackDir);
             _toolStrip.Items.Add(new ToolStripSeparator());
             _toolStrip.Items.Add(_btnLoadRef);
             _toolStrip.Items.Add(new ToolStripSeparator());
@@ -328,7 +351,7 @@ namespace BioShockLbfViewer
             Panel detailHeader = new Panel { Dock = DockStyle.Top, Height = 24 };
             _lblDetailInfo = new Label
             {
-                Text = "提示：拖入 .lbf 打开；可加载英文版 .lbf 对照；多行框回车即换行（保存自动转回 \\n）。",
+                Text = "提示：支持 BS1 / BS1R / BS2 / BS2R 全部 4 个版本；拖入 .lbf 打开，拖入文件夹可打包，拖入 .csv 可导入。",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft
             };
@@ -382,7 +405,7 @@ namespace BioShockLbfViewer
             // Compact StatusStrip
             _statusStrip = new StatusStrip();
             _statusStrip.SizingGrip = true;
-            _lblStatus = new ToolStripStatusLabel("未打开文件 - 点击“打开 LBF”或直接拖入 .lbf 文件");
+            _lblStatus = new ToolStripStatusLabel("未打开文件 - 支持生化奇兵 1 / 1重制版 / 2 / 2重制版 (.lbf)");
             _statusStrip.Items.Add(_lblStatus);
 
             Controls.Add(_split);
@@ -392,7 +415,6 @@ namespace BioShockLbfViewer
 
             ResumeLayout(true);
 
-            // Set compact DPI-aware row/header heights & initial splitter position
             _grid.RowTemplate.Height = Math.Max(21, Font.Height + 6);
             _grid.ColumnHeadersHeight = Math.Max(24, Font.Height + 8);
             _split.SplitterDistance = Math.Max(200, _split.Height - 190);
@@ -452,6 +474,11 @@ namespace BioShockLbfViewer
             if (files == null || files.Length == 0) return;
 
             string path = files[0];
+            if (Directory.Exists(path))
+            {
+                PackDirectoryInteractive(path);
+                return;
+            }
             if (!File.Exists(path)) return;
 
             string ext = Path.GetExtension(path);
@@ -485,11 +512,131 @@ namespace BioShockLbfViewer
 
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
-                ofd.Title = "打开 BioShock LBF 文件";
+                ofd.Title = "打开 BioShock LBF 文件 (支持 1代 / 1重制 / 2代 / 2重制)";
                 ofd.Filter = "BioShock LBF (*.lbf)|*.lbf|所有文件 (*.*)|*.*";
                 if (ofd.ShowDialog(this) == DialogResult.OK)
                 {
                     LoadArchive(ofd.FileName);
+                }
+            }
+        }
+
+        private void UnpackCurrentArchiveDialog()
+        {
+            if (_archive == null) return;
+
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "选择解包输出目录 (共 " + _archive.Files.Count + " 个文件):";
+                if (!string.IsNullOrEmpty(_archive.FilePath))
+                {
+                    string dir = Path.GetDirectoryName(_archive.FilePath);
+                    if (Directory.Exists(dir))
+                        fbd.SelectedPath = dir;
+                }
+
+                if (fbd.ShowDialog(this) == DialogResult.OK)
+                {
+                    try
+                    {
+                        Cursor = Cursors.WaitCursor;
+                        long bytes = _archive.UnpackToDirectory(fbd.SelectedPath, null);
+                        MessageBox.Show(
+                            string.Format("已解包 {0} 个文件 ({1:N0} 字节) [{2}] 到：\n{3}",
+                                _archive.Files.Count, bytes, LbfArchive.FormatLabel(_archive.Format), fbd.SelectedPath),
+                            "解包完成",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Information);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show("解包失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                    finally
+                    {
+                        Cursor = Cursors.Default;
+                    }
+                }
+            }
+        }
+
+        private void PackDirectoryDialog()
+        {
+            using (FolderBrowserDialog fbd = new FolderBrowserDialog())
+            {
+                fbd.Description = "选择要打包为 .lbf 的本地化文本目录:";
+                if (fbd.ShowDialog(this) == DialogResult.OK)
+                {
+                    PackDirectoryInteractive(fbd.SelectedPath);
+                }
+            }
+        }
+
+        private void PackDirectoryInteractive(string inputDir)
+        {
+            string[] fullPaths = Directory.GetFiles(inputDir);
+            if (fullPaths.Length == 0)
+            {
+                MessageBox.Show("所选目录中没有可打包的文件：\n" + inputDir, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            List<string> names = new List<string>(fullPaths.Length);
+            for (int i = 0; i < fullPaths.Length; i++)
+                names.Add(Path.GetFileName(fullPaths[i]));
+
+            string defaultLbf = inputDir.TrimEnd('\\', '/') + ".lbf";
+            LbfFormat fmt = LbfArchive.DetectDirectoryFormat(names, defaultLbf);
+
+            if (fmt == LbfFormat.Auto)
+            {
+                DialogResult pick = MessageBox.Show(
+                    "无法从文件名自动区分 1代 与 2代，请选择目标 LBF 格式：\n\n" +
+                    "点击“是 (Yes)” -> 生化奇兵 1 / 1 重制版 (BS1 / BS1R)\n" +
+                    "点击“否 (No)”  -> 生化奇兵 2 / 2 重制版 (BS2 / BS2R)",
+                    "选择 LBF 目标版本",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+                if (pick == DialogResult.Cancel) return;
+                fmt = (pick == DialogResult.Yes) ? LbfFormat.Bs1 : LbfFormat.Bs2;
+            }
+
+            using (SaveFileDialog sfd = new SaveFileDialog())
+            {
+                sfd.Title = "保存打包后的 LBF 文件 [" + LbfArchive.FormatLabel(fmt) + "]";
+                sfd.Filter = "BioShock LBF (*.lbf)|*.lbf|所有文件 (*.*)|*.*";
+                sfd.InitialDirectory = Path.GetDirectoryName(defaultLbf);
+                sfd.FileName = Path.GetFileName(defaultLbf);
+                if (sfd.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                try
+                {
+                    Cursor = Cursors.WaitCursor;
+                    LbfFormat resolvedFmt;
+                    int packedCount;
+                    long totalBytes;
+                    LbfArchive.PackDirectoryToLbf(inputDir, sfd.FileName, fmt, null, out resolvedFmt, out packedCount, out totalBytes);
+
+                    DialogResult openNow = MessageBox.Show(
+                        string.Format("已成功打包 {0} 个文件 ({1:N0} 字节) [{2}] 到：\n{3}\n\n是否立即在编辑器中打开该 LBF 文件？",
+                            packedCount, totalBytes, LbfArchive.FormatLabel(resolvedFmt), sfd.FileName),
+                        "打包完成",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+
+                    if (openNow == DialogResult.Yes)
+                    {
+                        LoadArchive(sfd.FileName);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("打包失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                finally
+                {
+                    Cursor = Cursors.Default;
                 }
             }
         }
@@ -554,6 +701,7 @@ namespace BioShockLbfViewer
 
                 _btnSave.Enabled = true;
                 _btnSaveAs.Enabled = true;
+                _btnUnpackDir.Enabled = true;
                 _btnLoadRef.Enabled = true;
                 _btnExportCsv.Enabled = true;
                 _btnImportCsv.Enabled = true;
@@ -931,7 +1079,7 @@ namespace BioShockLbfViewer
             {
                 using (SaveFileDialog sfd = new SaveFileDialog())
                 {
-                    sfd.Title = "保存 BioShock LBF 文件";
+                    sfd.Title = "保存 BioShock LBF 文件 [" + LbfArchive.FormatLabel(_archive.Format) + "]";
                     sfd.Filter = "BioShock LBF (*.lbf)|*.lbf|所有文件 (*.*)|*.*";
                     sfd.FileName = Path.GetFileName(targetPath);
                     if (sfd.ShowDialog(this) != DialogResult.OK)
@@ -948,7 +1096,7 @@ namespace BioShockLbfViewer
                 RunValidation(false);
                 ApplyFilter();
                 UpdateTitle();
-                _lblStatus.Text = "已保存到：" + targetPath;
+                _lblStatus.Text = "已保存 [" + LbfArchive.FormatLabel(_archive.Format) + "] 到：" + targetPath;
                 return true;
             }
             catch (Exception ex)
@@ -1076,12 +1224,15 @@ namespace BioShockLbfViewer
         {
             if (_archive == null)
             {
-                Text = "BioShock LBF Viewer & Editor (.NET 4.8)";
+                Text = BaseWindowTitle;
             }
             else
             {
                 string dirty = _archive.HasUnsavedChanges() ? " *" : "";
-                Text = Path.GetFileName(_archive.FilePath) + dirty + " - BioShock LBF Viewer & Editor";
+                Text = string.Format("{0} [{1}]{2} - BioShock LBF Tool & Viewer",
+                    Path.GetFileName(_archive.FilePath),
+                    LbfArchive.FormatLabel(_archive.Format),
+                    dirty);
             }
         }
 
@@ -1089,7 +1240,7 @@ namespace BioShockLbfViewer
         {
             if (_archive == null)
             {
-                _lblStatus.Text = "未打开文件 - 点击“打开 LBF”或直接拖入 .lbf 文件";
+                _lblStatus.Text = "未打开文件 - 支持生化奇兵 1 / 1重制版 / 2 / 2重制版 (.lbf)";
                 return;
             }
 
@@ -1100,8 +1251,9 @@ namespace BioShockLbfViewer
             }
 
             _lblStatus.Text = string.Format(
-                "{0} | {1} 文件 | 显示 {2}/{3} 行 | 已修改 {4} | 校验异常 {5}{6}",
+                "{0} [{1}] | {2} 文件 | 显示 {3}/{4} 行 | 已修改 {5} | 校验异常 {6}{7}",
                 Path.GetFileName(_archive.FilePath),
+                LbfArchive.FormatLabel(_archive.Format),
                 _archive.Files.Count,
                 _filteredRows.Count,
                 _allRows.Count,
