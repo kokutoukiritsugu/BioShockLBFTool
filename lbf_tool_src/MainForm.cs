@@ -18,6 +18,8 @@ namespace BioShockLbfViewer
 
         private List<JpnRow> _allRows = new List<JpnRow>();
         private List<JpnRow> _filteredRows = new List<JpnRow>();
+        private int _sortColumnIndex = -1;
+        private SortOrder _sortOrder = SortOrder.None;
         private bool _updatingDetail = false;
         private Timer _searchTimer;
         private readonly string _initialLbfPath;
@@ -187,7 +189,11 @@ namespace BioShockLbfViewer
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 Margin = new Padding(0, 1, 10, 1)
             };
-            _cmbFile.SelectedIndexChanged += delegate { ApplyFilter(); };
+            _cmbFile.SelectedIndexChanged += delegate
+            {
+                ApplyFilter();
+                AutoAdjustColumnWidths();
+            };
 
             Label lblSearch = new Label
             {
@@ -220,6 +226,7 @@ namespace BioShockLbfViewer
                 RebuildRows();
                 RunValidation(false);
                 ApplyFilter();
+                AutoAdjustColumnWidths();
             };
 
             _chkModifiedOnly = new CheckBox
@@ -270,6 +277,7 @@ namespace BioShockLbfViewer
             _grid.AllowUserToAddRows = false;
             _grid.AllowUserToDeleteRows = false;
             _grid.AllowUserToResizeRows = false;
+            _grid.AllowUserToResizeColumns = true;
             _grid.RowHeadersVisible = false;
             _grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             _grid.MultiSelect = false;
@@ -292,30 +300,34 @@ namespace BioShockLbfViewer
             {
                 Name = "colFile",
                 HeaderText = "文件",
-                Width = 240,
-                ReadOnly = true
+                Width = 200,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             });
             _grid.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = "colSection",
                 HeaderText = "节",
-                Width = 190,
-                ReadOnly = true
+                Width = 160,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             });
             _grid.Columns.Add(new DataGridViewTextBoxColumn
             {
                 Name = "colKey",
                 HeaderText = "键",
-                Width = 240,
-                ReadOnly = true
+                Width = 210,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             });
 
             DataGridViewTextBoxColumn colQuoted = new DataGridViewTextBoxColumn
             {
                 Name = "colQuoted",
                 HeaderText = "引号",
-                Width = 52,
-                ReadOnly = true
+                Width = 66,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             };
             colQuoted.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
             _grid.Columns.Add(colQuoted);
@@ -324,9 +336,12 @@ namespace BioShockLbfViewer
             {
                 Name = "colRef",
                 HeaderText = "对照原文",
-                Width = 300,
+                AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
+                FillWeight = 46F,
+                MinimumWidth = 120,
                 ReadOnly = true,
-                Visible = false
+                Visible = false,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             };
             _grid.Columns.Add(_colRef);
 
@@ -335,20 +350,28 @@ namespace BioShockLbfViewer
                 Name = "colValue",
                 HeaderText = "值",
                 AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-                ReadOnly = false
+                FillWeight = 54F,
+                MinimumWidth = 140,
+                ReadOnly = false,
+                SortMode = DataGridViewColumnSortMode.Programmatic
             });
-            _grid.Columns.Add(new DataGridViewTextBoxColumn
+
+            DataGridViewTextBoxColumn colStatus = new DataGridViewTextBoxColumn
             {
                 Name = "colStatus",
                 HeaderText = "状态",
-                Width = 78,
-                ReadOnly = true
-            });
+                Width = 86,
+                ReadOnly = true,
+                SortMode = DataGridViewColumnSortMode.Programmatic
+            };
+            colStatus.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            _grid.Columns.Add(colStatus);
 
             _grid.CellValueNeeded += Grid_CellValueNeeded;
             _grid.CellValuePushed += Grid_CellValuePushed;
             _grid.CellFormatting += Grid_CellFormatting;
             _grid.SelectionChanged += Grid_SelectionChanged;
+            _grid.ColumnHeaderMouseClick += Grid_ColumnHeaderMouseClick;
 
             _split.Panel1.Controls.Add(_grid);
 
@@ -444,6 +467,8 @@ namespace BioShockLbfViewer
             {
                 _split.SplitterDistance = dist;
             }
+
+            AutoAdjustColumnWidths();
 
             if (!string.IsNullOrEmpty(_initialLbfPath))
             {
@@ -755,6 +780,7 @@ namespace BioShockLbfViewer
                     ClearReferenceArchive();
                     RunValidation(false);
                     ApplyFilter();
+                    AutoAdjustColumnWidths();
                     return;
                 }
             }
@@ -777,6 +803,7 @@ namespace BioShockLbfViewer
                         _btnLoadRef.Text = "对照: " + Path.GetFileName(_refArchive.FilePath);
                         RunValidation(false);
                         ApplyFilter();
+                        AutoAdjustColumnWidths();
                     }
                     catch (Exception ex)
                     {
@@ -828,9 +855,11 @@ namespace BioShockLbfViewer
                 _btnImportCsv.Enabled = true;
                 _btnValidate.Enabled = true;
 
+                ResetSortState();
                 RebuildRows();
                 RunValidation(false);
                 ApplyFilter();
+                AutoAdjustColumnWidths();
                 UpdateTitle();
             }
             catch (Exception ex)
@@ -991,9 +1020,283 @@ namespace BioShockLbfViewer
             }
 
             _grid.RowCount = _filteredRows.Count;
+            if (_sortColumnIndex >= 0 && _sortOrder != SortOrder.None && _filteredRows.Count > 1)
+            {
+                SortFilteredRows();
+            }
             _grid.Invalidate();
             UpdateDetailFromSelection();
             UpdateStatus();
+        }
+
+        private void ResetSortState()
+        {
+            _sortColumnIndex = -1;
+            _sortOrder = SortOrder.None;
+            for (int i = 0; i < _grid.Columns.Count; i++)
+            {
+                _grid.Columns[i].HeaderCell.SortGlyphDirection = SortOrder.None;
+            }
+        }
+
+        private void Grid_ColumnHeaderMouseClick(object sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || e.ColumnIndex < 0 || e.ColumnIndex >= _grid.Columns.Count)
+                return;
+
+            CommitGridEdit();
+            JpnRow selectedRow = GetSelectedRow();
+
+            if (_sortColumnIndex == e.ColumnIndex)
+            {
+                // Cycle: Ascending -> Descending -> None (original archive order)
+                if (_sortOrder == SortOrder.Ascending)
+                    _sortOrder = SortOrder.Descending;
+                else if (_sortOrder == SortOrder.Descending)
+                    _sortOrder = SortOrder.None;
+                else
+                    _sortOrder = SortOrder.Ascending;
+            }
+            else
+            {
+                _sortColumnIndex = e.ColumnIndex;
+                _sortOrder = SortOrder.Ascending;
+            }
+
+            for (int i = 0; i < _grid.Columns.Count; i++)
+            {
+                _grid.Columns[i].HeaderCell.SortGlyphDirection =
+                    (i == _sortColumnIndex && _sortOrder != SortOrder.None) ? _sortOrder : SortOrder.None;
+            }
+
+            if (_sortOrder == SortOrder.None)
+            {
+                _sortColumnIndex = -1;
+                ApplyFilter();
+            }
+            else
+            {
+                SortFilteredRows();
+                _grid.Invalidate();
+            }
+
+            if (selectedRow != null && _filteredRows.Count > 0)
+            {
+                int newIdx = _filteredRows.IndexOf(selectedRow);
+                if (newIdx >= 0 && newIdx < _grid.RowCount)
+                {
+                    int colIdx = (_grid.CurrentCell != null && _grid.CurrentCell.ColumnIndex >= 0 && _grid.Columns[_grid.CurrentCell.ColumnIndex].Visible)
+                        ? _grid.CurrentCell.ColumnIndex
+                        : 5;
+                    _grid.ClearSelection();
+                    _grid.Rows[newIdx].Selected = true;
+                    _grid.CurrentCell = _grid.Rows[newIdx].Cells[colIdx];
+                }
+            }
+            UpdateDetailFromSelection();
+        }
+
+        private int GetRowStatusRank(JpnRow r)
+        {
+            if (_rowIssues.ContainsKey(r)) return 2;
+            if (r.IsModified) return 1;
+            return 0;
+        }
+
+        private static int CompareNaturalIgnoreCase(string a, string b)
+        {
+            if (ReferenceEquals(a, b)) return 0;
+            if (a == null) return -1;
+            if (b == null) return 1;
+
+            int ia = 0, ib = 0;
+            int na = a.Length, nb = b.Length;
+
+            while (ia < na && ib < nb)
+            {
+                char ca = a[ia];
+                char cb = b[ib];
+
+                if (ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9')
+                {
+                    int za = ia;
+                    while (za < na && a[za] == '0') za++;
+                    int ea = za;
+                    while (ea < na && a[ea] >= '0' && a[ea] <= '9') ea++;
+
+                    int zb = ib;
+                    while (zb < nb && b[zb] == '0') zb++;
+                    int eb = zb;
+                    while (eb < nb && b[eb] >= '0' && b[eb] <= '9') eb++;
+
+                    int digitsA = ea - za;
+                    int digitsB = eb - zb;
+                    if (digitsA != digitsB)
+                        return digitsA < digitsB ? -1 : 1;
+
+                    for (int k = 0; k < digitsA; k++)
+                    {
+                        if (a[za + k] != b[zb + k])
+                            return a[za + k] < b[zb + k] ? -1 : 1;
+                    }
+
+                    int rawLenA = ea - ia;
+                    int rawLenB = eb - ib;
+                    if (rawLenA != rawLenB)
+                        return rawLenA < rawLenB ? -1 : 1;
+
+                    ia = ea;
+                    ib = eb;
+                }
+                else
+                {
+                    char ua = char.ToUpperInvariant(ca);
+                    char ub = char.ToUpperInvariant(cb);
+                    if (ua != ub)
+                        return ua < ub ? -1 : 1;
+                    ia++;
+                    ib++;
+                }
+            }
+
+            if (na != nb)
+                return na < nb ? -1 : 1;
+            return string.CompareOrdinal(a, b);
+        }
+
+        private void SortFilteredRows()
+        {
+            if (_sortColumnIndex < 0 || _sortOrder == SortOrder.None || _filteredRows.Count <= 1)
+                return;
+
+            int dir = (_sortOrder == SortOrder.Descending) ? -1 : 1;
+            int col = _sortColumnIndex;
+
+            // Keep original index map for deterministic tie-breaking
+            Dictionary<JpnRow, int> origOrder = new Dictionary<JpnRow, int>(_filteredRows.Count);
+            for (int i = 0; i < _filteredRows.Count; i++)
+                origOrder[_filteredRows[i]] = i;
+
+            _filteredRows.Sort(delegate(JpnRow x, JpnRow y)
+            {
+                if (ReferenceEquals(x, y)) return 0;
+                int cmp = 0;
+                switch (col)
+                {
+                    case 0: // 文件
+                        cmp = CompareNaturalIgnoreCase(x.FileName, y.FileName);
+                        break;
+                    case 1: // 节
+                        cmp = CompareNaturalIgnoreCase(x.Section, y.Section);
+                        break;
+                    case 2: // 键
+                        cmp = CompareNaturalIgnoreCase(x.DisplayKey, y.DisplayKey);
+                        break;
+                    case 3: // 引号
+                        cmp = x.IsQuoted.CompareTo(y.IsQuoted);
+                        break;
+                    case 4: // 对照原文
+                        cmp = string.Compare(TagValidator.LookupReference(_refMap, x),
+                                             TagValidator.LookupReference(_refMap, y),
+                                             StringComparison.CurrentCultureIgnoreCase);
+                        break;
+                    case 5: // 值
+                        cmp = string.Compare(x.Value, y.Value, StringComparison.CurrentCultureIgnoreCase);
+                        break;
+                    case 6: // 状态 (优先显示 异常! -> 已修改 -> 未修改)
+                        if (_sortOrder == SortOrder.Ascending)
+                            cmp = GetRowStatusRank(y).CompareTo(GetRowStatusRank(x));
+                        else
+                            cmp = GetRowStatusRank(x).CompareTo(GetRowStatusRank(y));
+                        if (cmp != 0) return cmp;
+                        return origOrder[x].CompareTo(origOrder[y]);
+                }
+
+                if (cmp != 0)
+                    return cmp * dir;
+                return origOrder[x].CompareTo(origOrder[y]);
+            });
+        }
+
+        private int MeasureCellTextWidth(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text)) return 0;
+            return TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+        }
+
+        private void AutoAdjustColumnWidths()
+        {
+            if (_grid == null || _grid.Columns.Count < 7) return;
+
+            Font f = _grid.Font ?? Font;
+            // Extra space needed in header for cell margins + WinForms programmatic sort arrow glyph
+            int headerSortPad = (int)Math.Ceiling(f.Height * 1.55) + 8;
+            int cellPad = (int)Math.Ceiling(f.Height * 0.9) + 6;
+
+            int twoCjkWidth = MeasureCellTextWidth("汉字", f);
+            int threeCjkWidth = MeasureCellTextWidth("已修改", f);
+
+            // 引号: at least 2 Chinese characters wide (+ sort arrow allowance so header "引号 ▲" never clips)
+            int minQuotedWidth = Math.Max(twoCjkWidth + headerSortPad, twoCjkWidth + cellPad + 12);
+            _grid.Columns[3].MinimumWidth = minQuotedWidth;
+            _grid.Columns[3].Width = minQuotedWidth;
+
+            // 状态: at least 3 Chinese characters wide (+ sort arrow allowance so "已修改" / "状态 ▲" never clips)
+            int minStatusWidth = Math.Max(threeCjkWidth + headerSortPad + 6, threeCjkWidth + cellPad + 18);
+            _grid.Columns[6].MinimumWidth = minStatusWidth;
+            _grid.Columns[6].Width = minStatusWidth;
+
+            // Minimum widths for metadata & text columns
+            int minFileW = MeasureCellTextWidth("文件", f) + headerSortPad;
+            int minSecW  = MeasureCellTextWidth("节", f) + headerSortPad + 8;
+            int minKeyW  = MeasureCellTextWidth("键", f) + headerSortPad + 8;
+
+            _grid.Columns[0].MinimumWidth = minFileW;
+            _grid.Columns[1].MinimumWidth = minSecW;
+            _grid.Columns[2].MinimumWidth = minKeyW;
+            _grid.Columns[4].MinimumWidth = Math.Max(100, MeasureCellTextWidth("对照原文", f) + headerSortPad);
+            _grid.Columns[5].MinimumWidth = Math.Max(120, MeasureCellTextWidth("值", f) + headerSortPad + 40);
+
+            IList<JpnRow> source = (_filteredRows.Count > 0) ? _filteredRows : _allRows;
+            if (source.Count == 0)
+            {
+                _grid.Columns[0].Width = Math.Max(minFileW, twoCjkWidth * 7);
+                _grid.Columns[1].Width = Math.Max(minSecW, twoCjkWidth * 6);
+                _grid.Columns[2].Width = Math.Max(minKeyW, twoCjkWidth * 7);
+                return;
+            }
+
+            string archivePrefix = (_archive != null) ? (_archive.ArchiveName + "\\") : string.Empty;
+
+            // Fast O(N) scan for longest strings in File, Section, DisplayKey, then measure exact pixel width
+            string maxFileStr = string.Empty;
+            string maxSecStr = string.Empty;
+            string maxKeyStr = string.Empty;
+
+            for (int i = 0; i < source.Count; i++)
+            {
+                JpnRow r = source[i];
+                if (r.FileName != null && r.FileName.Length > maxFileStr.Length)
+                    maxFileStr = r.FileName;
+                if (r.Section != null && r.Section.Length > maxSecStr.Length)
+                    maxSecStr = r.Section;
+                string dk = r.DisplayKey;
+                if (dk != null && dk.Length > maxKeyStr.Length)
+                    maxKeyStr = dk;
+            }
+
+            int gridAvail = Math.Max(700, _grid.ClientSize.Width > 0 ? _grid.ClientSize.Width : ClientSize.Width - 24);
+            int maxFileCap = Math.Max(160, (int)(gridAvail * 0.19));
+            int maxSecCap  = Math.Max(150, (int)(gridAvail * 0.17));
+            int maxKeyCap  = Math.Max(180, (int)(gridAvail * 0.21));
+
+            int fitFile = Math.Min(maxFileCap, Math.Max(minFileW, MeasureCellTextWidth(archivePrefix + maxFileStr, f) + cellPad));
+            int fitSec  = Math.Min(maxSecCap,  Math.Max(minSecW,  MeasureCellTextWidth(maxSecStr, f) + cellPad));
+            int fitKey  = Math.Min(maxKeyCap,  Math.Max(minKeyW,  MeasureCellTextWidth(maxKeyStr, f) + cellPad));
+
+            _grid.Columns[0].Width = fitFile;
+            _grid.Columns[1].Width = fitSec;
+            _grid.Columns[2].Width = fitKey;
         }
 
         private void Grid_CellValueNeeded(object sender, DataGridViewCellValueEventArgs e)
