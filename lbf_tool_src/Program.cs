@@ -124,6 +124,8 @@ namespace BioShockLbfViewer
             Console.WriteLine("  lbf_tool pack       <input_dir> [output.lbf] [选项]    将目录打包为 .lbf (自动识别 1代/2代 格式)");
             Console.WriteLine("  lbf_tool export-csv <in.lbf> [out.csv] [ref.lbf]       导出 Excel 友好的 UTF-8 BOM CSV");
             Console.WriteLine("  lbf_tool import-csv <in.lbf> <in.csv> [out.lbf]        将修改后的 CSV 批量导入回 .lbf");
+            Console.WriteLine("  lbf_tool associate                                     关联 .lbf 文件图标与双击打开");
+            Console.WriteLine("  lbf_tool unassociate                                   取消 .lbf 文件关联");
             Console.WriteLine("  lbf_tool gui        [input.lbf]                        启动可视化查看/编辑器窗口");
             Console.WriteLine("  lbf_tool <path>                                        快捷模式 (文件 -> 解包, 目录 -> 打包)");
             Console.WriteLine();
@@ -133,6 +135,8 @@ namespace BioShockLbfViewer
             Console.WriteLine("  pack:       p, c, -p");
             Console.WriteLine("  export-csv: --export-csv");
             Console.WriteLine("  import-csv: --import-csv");
+            Console.WriteLine("  associate:  assoc, --associate");
+            Console.WriteLine("  unassociate:unassoc, --unassociate");
             Console.WriteLine("  gui:        --gui, -g");
             Console.WriteLine();
             Console.WriteLine("选项 (Options):");
@@ -142,6 +146,9 @@ namespace BioShockLbfViewer
             Console.WriteLine("  -v, --verbose    解包/打包时打印每个文件明细");
             Console.WriteLine("  -q, --quiet      静默模式 (仅输出错误信息)");
             Console.WriteLine("  -h, --help       显示本帮助信息");
+            Console.WriteLine();
+            Console.WriteLine("转义约定:");
+            Console.WriteLine("  GUI 界面、CSV 导出/导入与命令行统一采用单行转义表示（如换行显示为 \\n、回车为 \\r），避免多行换行混用。");
         }
 
         [STAThread]
@@ -161,10 +168,12 @@ namespace BioShockLbfViewer
             }
 
             // Explorer drag-and-drop onto lbf_tool.exe icon:
-            // If a single .lbf (or file) is dropped from Explorer, open it directly in the GUI Viewer!
-            if (!isCli && args.Length == 1 && File.Exists(args[0]))
+            // - Single file dropped -> open in GUI Viewer
+            // - Single directory dropped whose format cannot be auto-detected -> open GUI interactive packer
+            if (!isCli && args.Length == 1)
             {
-                return LaunchGui(args[0]);
+                if (File.Exists(args[0]))
+                    return LaunchGui(args[0]);
             }
 
             SetupConsoleUtf8();
@@ -311,6 +320,33 @@ namespace BioShockLbfViewer
                     return RunImportCsv(inLbf, inCsv, outLbf, expandStructs, quiet);
                 }
 
+                // Associate .lbf file extension
+                if (string.Equals(cmd, "associate", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmd, "assoc", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmd, "--associate", StringComparison.OrdinalIgnoreCase))
+                {
+                    string warn;
+                    FileAssociation.Associate(out warn);
+                    if (!quiet)
+                    {
+                        Console.WriteLine("已关联 .lbf 文件到: " + FileAssociation.GetExecutablePath());
+                        if (!string.IsNullOrEmpty(warn))
+                            Console.WriteLine(warn);
+                    }
+                    return 0;
+                }
+
+                // Unassociate .lbf file extension
+                if (string.Equals(cmd, "unassociate", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmd, "unassoc", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmd, "--unassociate", StringComparison.OrdinalIgnoreCase))
+                {
+                    FileAssociation.Unassociate();
+                    if (!quiet)
+                        Console.WriteLine("已取消 .lbf 文件关联。");
+                    return 0;
+                }
+
                 // Auto single-path shortcut (directory -> pack, .lbf file in CLI -> unpack)
                 if (posArgs.Count == 1)
                 {
@@ -318,6 +354,19 @@ namespace BioShockLbfViewer
                     if (Directory.Exists(target))
                     {
                         string outLbf = DefaultPackFile(target);
+                        if (!isCli && requestedFormat == LbfFormat.Auto)
+                        {
+                            string[] files = Directory.GetFiles(target);
+                            List<string> names = new List<string>(files.Length);
+                            string fullTarget = Path.GetFullPath(outLbf);
+                            for (int i = 0; i < files.Length; i++)
+                            {
+                                if (LbfArchive.ShouldIncludeFileForPack(files[i], fullTarget))
+                                    names.Add(Path.GetFileName(files[i]));
+                            }
+                            if (LbfArchive.DetectDirectoryFormat(names, fullTarget) == LbfFormat.Auto)
+                                return LaunchGui(target);
+                        }
                         int rc = RunPack(target, outLbf, requestedFormat, verbose, quiet);
                         if (!isCli) { try { FreeConsole(); } catch { } }
                         return rc;
@@ -366,21 +415,28 @@ namespace BioShockLbfViewer
 
         private static string DefaultUnpackDir(string lbfPath)
         {
-            if (lbfPath.Length > 4 && lbfPath.EndsWith(".lbf", StringComparison.OrdinalIgnoreCase))
-                return lbfPath.Substring(0, lbfPath.Length - 4);
-            return lbfPath + "_unpacked";
+            string full = Path.GetFullPath(lbfPath);
+            string name = Path.GetFileName(full);
+            if (name.Length > 4 && name.EndsWith(".lbf", StringComparison.OrdinalIgnoreCase))
+                return full.Substring(0, full.Length - 4);
+            return full + "_unpacked";
         }
 
         private static string DefaultPackFile(string dirPath)
         {
-            return StripTrailingSlashes(dirPath) + ".lbf";
+            string full = StripTrailingSlashes(Path.GetFullPath(dirPath));
+            if (full.Length == 3 && full[1] == ':')
+                return Path.Combine(full, "Packed.lbf");
+            return full + ".lbf";
         }
 
         private static string DefaultCsvFile(string lbfPath)
         {
-            if (lbfPath.Length > 4 && lbfPath.EndsWith(".lbf", StringComparison.OrdinalIgnoreCase))
-                return lbfPath.Substring(0, lbfPath.Length - 4) + ".csv";
-            return lbfPath + ".csv";
+            string full = Path.GetFullPath(lbfPath);
+            string name = Path.GetFileName(full);
+            if (name.Length > 4 && name.EndsWith(".lbf", StringComparison.OrdinalIgnoreCase))
+                return full.Substring(0, full.Length - 4) + ".csv";
+            return full + ".csv";
         }
 
         private static int RunList(string lbfPath, bool quiet)
@@ -506,7 +562,8 @@ namespace BioShockLbfViewer
         private static int RunImportCsv(string inLbf, string inCsv, string outLbf, bool expandStructs, bool quiet)
         {
             LbfArchive archive = LbfArchive.Load(inLbf);
-            CsvImportResult res = CsvHelper.Import(inCsv, archive, expandStructs, null);
+            // Always register both expanded SubPath rows and raw rows so either CSV mode imports seamlessly
+            CsvImportResult res = CsvHelper.Import(inCsv, archive, true, null);
             archive.Save(outLbf);
 
             if (!quiet)

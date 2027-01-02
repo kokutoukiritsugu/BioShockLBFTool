@@ -56,6 +56,71 @@ namespace BioShockLbfViewer
             "2-fisheries", "vengeanceshared", "challengeroomcombat"
         };
 
+        private static readonly HashSet<string> IgnoredPackFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "desktop.ini", "thumbs.db", ".ds_store"
+        };
+
+        private static readonly HashSet<string> IgnoredPackExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ".lbf", ".tmp", ".csv", ".exe", ".dll", ".pdb", ".bak", ".zip", ".7z", ".rar"
+        };
+
+        public static bool ShouldIncludeFileForPack(string filePath, string targetLbfFullPath)
+        {
+            if (string.IsNullOrEmpty(filePath)) return false;
+            string full = Path.GetFullPath(filePath);
+            if (!string.IsNullOrEmpty(targetLbfFullPath) &&
+                string.Equals(full, targetLbfFullPath, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            string name = Path.GetFileName(full);
+            if (string.IsNullOrEmpty(name) || name.StartsWith(".", StringComparison.Ordinal))
+                return false;
+            if (IgnoredPackFileNames.Contains(name))
+                return false;
+
+            string ext = Path.GetExtension(name);
+            if (!string.IsNullOrEmpty(ext) && IgnoredPackExtensions.Contains(ext))
+                return false;
+
+            try
+            {
+                FileAttributes attrs = File.GetAttributes(full);
+                if ((attrs & (FileAttributes.Directory | FileAttributes.Hidden | FileAttributes.System)) != 0)
+                    return false;
+            }
+            catch
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void SafeReplaceTempFile(string tempPath, string targetPath)
+        {
+            if (File.Exists(targetPath))
+            {
+                FileAttributes attrs = File.GetAttributes(targetPath);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    throw new UnauthorizedAccessException("目标文件为只读属性，请先取消只读后再保存: " + targetPath);
+
+                try
+                {
+                    File.Replace(tempPath, targetPath, null, true);
+                    return;
+                }
+                catch (PlatformNotSupportedException) { }
+                catch (IOException)
+                {
+                    // Fallback for filesystems/network shares where File.Replace is unsupported
+                }
+                File.Delete(targetPath);
+            }
+            File.Move(tempPath, targetPath);
+        }
+
         public string FilePath { get; private set; }
         public string ArchiveName { get; private set; }
         public long ArchiveByteSize { get; private set; }
@@ -499,62 +564,78 @@ namespace BioShockLbfViewer
             if (string.IsNullOrEmpty(path))
                 throw new ArgumentNullException("path");
 
+            string fullTarget = Path.GetFullPath(path);
+            string outParent = Path.GetDirectoryName(fullTarget);
+            if (!string.IsNullOrEmpty(outParent) && !Directory.Exists(outParent))
+                Directory.CreateDirectory(outParent);
+
             LbfFormat saveFormat = (Format == LbfFormat.Bs2) ? LbfFormat.Bs2 : LbfFormat.Bs1;
-            string tempPath = path + ".tmp";
+            string tempPath = fullTarget + ".tmp";
             long finalSize = 0;
+            long[] newOffsets = new long[Files.Count];
 
-            using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (BinaryWriter bw = new BinaryWriter(fs))
+            try
             {
-                for (int i = 0; i < Files.Count; i++)
+                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (BinaryWriter bw = new BinaryWriter(fs))
                 {
-                    LbfFileEntry entry = Files[i];
-                    byte[] nameBytes = Encoding.Unicode.GetBytes(entry.FileName + "\0");
-                    int nameUnits = nameBytes.Length / 2;
-
-                    if (saveFormat == LbfFormat.Bs1)
+                    for (int i = 0; i < Files.Count; i++)
                     {
-                        if (nameUnits <= 0 || nameUnits > 255)
-                            throw new InvalidDataException("文件名超出 BS1/BS1R 255 字符上限: " + entry.FileName);
+                        bw.Flush();
+                        newOffsets[i] = fs.Position;
 
-                        byte[] payload = (entry.Document != null && entry.Document.IsDirty)
-                            ? BuildBs1PayloadBytes(entry, entry.Document.Serialize())
-                            : entry.RawBytes;
+                        LbfFileEntry entry = Files[i];
+                        byte[] nameBytes = Encoding.Unicode.GetBytes(entry.FileName + "\0");
+                        int nameUnits = nameBytes.Length / 2;
 
-                        bw.Write((byte)nameUnits);
-                        bw.Write(nameBytes);
-                        bw.Write((uint)payload.Length);
-                        if (payload.Length > 0)
-                            bw.Write(payload);
+                        if (saveFormat == LbfFormat.Bs1)
+                        {
+                            if (nameUnits <= 0 || nameUnits > 255)
+                                throw new InvalidDataException("文件名超出 BS1/BS1R 255 字符上限: " + entry.FileName);
+
+                            byte[] payload = (entry.Document != null && entry.Document.IsDirty)
+                                ? BuildBs1PayloadBytes(entry, entry.Document.Serialize())
+                                : entry.RawBytes;
+
+                            bw.Write((byte)nameUnits);
+                            bw.Write(nameBytes);
+                            bw.Write((uint)payload.Length);
+                            if (payload.Length > 0)
+                                bw.Write(payload);
+                        }
+                        else
+                        {
+                            if (nameUnits <= 0 || nameUnits > 1024)
+                                throw new InvalidDataException("文件名超出 BS2/BS2R 1024 字符上限: " + entry.FileName);
+
+                            byte[] payload = (entry.Document != null && entry.Document.IsDirty)
+                                ? BuildBs2PayloadBytes(entry, entry.Document.Serialize())
+                                : entry.RawBytes;
+
+                            int bodyUnits = payload.Length / 2;
+                            WriteCompactIndex(bw, nameUnits);
+                            bw.Write(nameBytes);
+                            WriteCompactIndex(bw, bodyUnits);
+                            if (payload.Length > 0)
+                                bw.Write(payload);
+                        }
                     }
-                    else
-                    {
-                        if (nameUnits <= 0 || nameUnits > 1024)
-                            throw new InvalidDataException("文件名超出 BS2/BS2R 1024 字符上限: " + entry.FileName);
-
-                        byte[] payload = (entry.Document != null && entry.Document.IsDirty)
-                            ? BuildBs2PayloadBytes(entry, entry.Document.Serialize())
-                            : entry.RawBytes;
-
-                        int bodyUnits = payload.Length / 2;
-                        WriteCompactIndex(bw, nameUnits);
-                        bw.Write(nameBytes);
-                        WriteCompactIndex(bw, bodyUnits);
-                        if (payload.Length > 0)
-                            bw.Write(payload);
-                    }
+                    bw.Flush();
+                    finalSize = fs.Length;
                 }
-                bw.Flush();
-                finalSize = fs.Length;
-            }
 
-            if (File.Exists(path))
-                File.Delete(path);
-            File.Move(tempPath, path);
+                SafeReplaceTempFile(tempPath, fullTarget);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
 
             for (int i = 0; i < Files.Count; i++)
             {
                 LbfFileEntry entry = Files[i];
+                entry.ArchiveOffset = newOffsets[i];
                 if (entry.Document != null && entry.Document.IsDirty)
                 {
                     string rebuilt = entry.Document.Serialize();
@@ -572,8 +653,8 @@ namespace BioShockLbfViewer
                 entry.IsModified = false;
             }
 
-            FilePath = Path.GetFullPath(path);
-            ArchiveName = Path.GetFileNameWithoutExtension(path);
+            FilePath = fullTarget;
+            ArchiveName = Path.GetFileNameWithoutExtension(fullTarget);
             ArchiveByteSize = finalSize;
         }
 
@@ -581,8 +662,6 @@ namespace BioShockLbfViewer
         {
             for (int i = 0; i < Files.Count; i++)
             {
-                if (Files[i].Document != null && Files[i].IsModified)
-                    return true;
                 if (Files[i].Document != null && Files[i].Document.IsDirty)
                     return true;
             }
@@ -747,6 +826,15 @@ namespace BioShockLbfViewer
                 offset = 2;
                 byteLen = fileBytes.Length - 2;
             }
+            else if (fileBytes.Length >= 2 && fileBytes[0] == 0xFE && fileBytes[1] == 0xFF)
+            {
+                if (((fileBytes.Length - 2) % 2) != 0)
+                    throw new InvalidDataException("UTF-16BE 文件字节数异常（非偶数）。");
+                string s = Encoding.BigEndianUnicode.GetString(fileBytes, 2, fileBytes.Length - 2);
+                utf16Body = Encoding.Unicode.GetBytes(s);
+                offset = 0;
+                byteLen = utf16Body.Length;
+            }
             else if (fileBytes.Length >= 3 && fileBytes[0] == 0xEF && fileBytes[1] == 0xBB && fileBytes[2] == 0xBF)
             {
                 string s = StrictUtf8NoBom.GetString(fileBytes, 3, fileBytes.Length - 3);
@@ -812,21 +900,25 @@ namespace BioShockLbfViewer
             if (!Directory.Exists(inputDir))
                 throw new DirectoryNotFoundException("找不到输入目录: " + inputDir);
 
+            string fullTarget = Path.GetFullPath(outputLbfPath);
             string[] fullPaths = Directory.GetFiles(inputDir);
-            if (fullPaths.Length == 0)
-                throw new InvalidDataException("输入目录中没有可打包的文件: " + inputDir);
 
             List<string> fileNames = new List<string>(fullPaths.Length);
             for (int i = 0; i < fullPaths.Length; i++)
             {
-                fileNames.Add(Path.GetFileName(fullPaths[i]));
+                if (ShouldIncludeFileForPack(fullPaths[i], fullTarget))
+                    fileNames.Add(Path.GetFileName(fullPaths[i]));
             }
+
+            if (fileNames.Count == 0)
+                throw new InvalidDataException("输入目录中没有可打包的本地化文本文件: " + inputDir);
+
             fileNames.Sort(new UpperOrdinalFilenameComparer());
 
             resolvedFormat = requestedFormat;
             if (resolvedFormat == LbfFormat.Auto)
             {
-                resolvedFormat = DetectDirectoryFormat(fileNames, outputLbfPath);
+                resolvedFormat = DetectDirectoryFormat(fileNames, fullTarget);
                 if (resolvedFormat == LbfFormat.Auto)
                 {
                     throw new InvalidDataException(
@@ -834,67 +926,73 @@ namespace BioShockLbfViewer
                 }
             }
 
-            string outParent = Path.GetDirectoryName(Path.GetFullPath(outputLbfPath));
+            string outParent = Path.GetDirectoryName(fullTarget);
             if (!string.IsNullOrEmpty(outParent) && !Directory.Exists(outParent))
                 Directory.CreateDirectory(outParent);
 
-            string tempPath = outputLbfPath + ".tmp";
+            string tempPath = fullTarget + ".tmp";
             totalPayloadBytes = 0;
             fileCount = 0;
 
-            using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (BinaryWriter bw = new BinaryWriter(fs))
+            try
             {
-                for (int i = 0; i < fileNames.Count; i++)
+                using (FileStream fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (BinaryWriter bw = new BinaryWriter(fs))
                 {
-                    string name = fileNames[i];
-                    string inPath = Path.Combine(inputDir, name);
-                    byte[] rawDisk = File.ReadAllBytes(inPath);
-
-                    byte[] nameBytes = Encoding.Unicode.GetBytes(name + "\0");
-                    int nameUnits = nameBytes.Length / 2;
-
-                    if (resolvedFormat == LbfFormat.Bs1)
+                    for (int i = 0; i < fileNames.Count; i++)
                     {
-                        if (nameUnits <= 0 || nameUnits > 255)
-                            throw new InvalidDataException("文件名超出 BS1/BS1R 255 字符上限: " + name);
+                        string name = fileNames[i];
+                        string inPath = Path.Combine(inputDir, name);
+                        byte[] rawDisk = File.ReadAllBytes(inPath);
 
-                        bw.Write((byte)nameUnits);
-                        bw.Write(nameBytes);
-                        bw.Write((uint)rawDisk.Length);
-                        if (rawDisk.Length > 0)
-                            bw.Write(rawDisk);
+                        byte[] nameBytes = Encoding.Unicode.GetBytes(name + "\0");
+                        int nameUnits = nameBytes.Length / 2;
 
-                        fileCount++;
-                        totalPayloadBytes += rawDisk.Length;
-                        if (onFilePacked != null)
-                            onFilePacked(fileCount, name, rawDisk.Length);
-                    }
-                    else
-                    {
-                        if (nameUnits <= 0 || nameUnits > 1024)
-                            throw new InvalidDataException("文件名超出 BS2/BS2R 1024 字符上限: " + name);
+                        if (resolvedFormat == LbfFormat.Bs1)
+                        {
+                            if (nameUnits <= 0 || nameUnits > 255)
+                                throw new InvalidDataException("文件名超出 BS1/BS1R 255 字符上限: " + name);
 
-                        byte[] payload = ConvertDiskFileToBs2Payload(rawDisk);
-                        int bodyUnits = payload.Length / 2;
+                            bw.Write((byte)nameUnits);
+                            bw.Write(nameBytes);
+                            bw.Write((uint)rawDisk.Length);
+                            if (rawDisk.Length > 0)
+                                bw.Write(rawDisk);
 
-                        WriteCompactIndex(bw, nameUnits);
-                        bw.Write(nameBytes);
-                        WriteCompactIndex(bw, bodyUnits);
-                        if (payload.Length > 0)
-                            bw.Write(payload);
+                            fileCount++;
+                            totalPayloadBytes += rawDisk.Length;
+                            if (onFilePacked != null)
+                                onFilePacked(fileCount, name, rawDisk.Length);
+                        }
+                        else
+                        {
+                            if (nameUnits <= 0 || nameUnits > 1024)
+                                throw new InvalidDataException("文件名超出 BS2/BS2R 1024 字符上限: " + name);
 
-                        fileCount++;
-                        totalPayloadBytes += payload.Length;
-                        if (onFilePacked != null)
-                            onFilePacked(fileCount, name, payload.Length);
+                            byte[] payload = ConvertDiskFileToBs2Payload(rawDisk);
+                            int bodyUnits = payload.Length / 2;
+
+                            WriteCompactIndex(bw, nameUnits);
+                            bw.Write(nameBytes);
+                            WriteCompactIndex(bw, bodyUnits);
+                            if (payload.Length > 0)
+                                bw.Write(payload);
+
+                            fileCount++;
+                            totalPayloadBytes += payload.Length;
+                            if (onFilePacked != null)
+                                onFilePacked(fileCount, name, payload.Length);
+                        }
                     }
                 }
-            }
 
-            if (File.Exists(outputLbfPath))
-                File.Delete(outputLbfPath);
-            File.Move(tempPath, outputLbfPath);
+                SafeReplaceTempFile(tempPath, fullTarget);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                throw;
+            }
         }
     }
 }

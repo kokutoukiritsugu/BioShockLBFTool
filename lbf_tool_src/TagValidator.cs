@@ -9,7 +9,9 @@ namespace BioShockLbfViewer
     public static class TagValidator
     {
         private static readonly Regex TagRegex = new Regex(@"<[^<>]+>", RegexOptions.Compiled);
-        private static readonly Regex PlaceholderRegex = new Regex(@"%(?:[0-9]+\$)?[-+#0 ]*[0-9]*(?:\.[0-9]+)?[sdifuxX]|%[1-9]", RegexOptions.Compiled);
+        // Matches printf-style (%s, %d, %i, %02d, %.1f...) without space flag (avoids false positives on "50% damage")
+        // plus BioShock engine tokens (%1..%9, %o, %k, %w, %credits).
+        private static readonly Regex PlaceholderRegex = new Regex(@"%(?:credits\b|[1-9]|(?:[0-9]+\$)?[-+#0]*[0-9]*(?:\.[0-9]+)?[sdifuxXokw])", RegexOptions.Compiled);
         private static readonly Regex HotkeyRegex = new Regex(@"\(&[A-Za-z0-9]\)", RegexOptions.Compiled);
 
         public static string ValidateRow(JpnRow row, string baseline)

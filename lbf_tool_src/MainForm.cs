@@ -20,6 +20,7 @@ namespace BioShockLbfViewer
         private List<JpnRow> _filteredRows = new List<JpnRow>();
         private bool _updatingDetail = false;
         private Timer _searchTimer;
+        private readonly string _initialLbfPath;
 
         // UI Controls
         private ToolStrip _toolStrip;
@@ -32,6 +33,8 @@ namespace BioShockLbfViewer
         private ToolStripButton _btnExportCsv;
         private ToolStripButton _btnImportCsv;
         private ToolStripButton _btnValidate;
+        private ToolStripButton _btnAssociate;
+        private ToolStripButton _btnUnassociate;
 
         private FlowLayoutPanel _filterPanel;
         private ComboBox _cmbFile;
@@ -57,19 +60,8 @@ namespace BioShockLbfViewer
 
         public MainForm(string initialLbfPath)
         {
+            _initialLbfPath = initialLbfPath;
             InitializeUi();
-
-            if (!string.IsNullOrEmpty(initialLbfPath))
-            {
-                if (File.Exists(initialLbfPath))
-                {
-                    LoadArchive(initialLbfPath);
-                }
-                else if (Directory.Exists(initialLbfPath))
-                {
-                    PackDirectoryInteractive(initialLbfPath);
-                }
-            }
         }
 
         private void InitializeUi()
@@ -79,6 +71,7 @@ namespace BioShockLbfViewer
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
             Text = BaseWindowTitle;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             ClientSize = new Size(1340, 740);
             MinimumSize = new Size(940, 540);
             StartPosition = FormStartPosition.CenterScreen;
@@ -90,6 +83,7 @@ namespace BioShockLbfViewer
             DragDrop += MainForm_DragDrop;
             KeyDown += MainForm_KeyDown;
             FormClosing += MainForm_FormClosing;
+            Shown += MainForm_Shown;
 
             _searchTimer = new Timer();
             _searchTimer.Interval = 160;
@@ -145,6 +139,14 @@ namespace BioShockLbfViewer
             _btnValidate.Enabled = false;
             _btnValidate.Click += delegate { RunValidation(true); };
 
+            _btnAssociate = new ToolStripButton("关联 .lbf");
+            _btnAssociate.ToolTipText = "将 .lbf 文件关联到本程序（设置 LBF 专属像素图标并支持双击直接打开，无需管理员权限）";
+            _btnAssociate.Click += delegate { AssociateLbfFiles(); };
+
+            _btnUnassociate = new ToolStripButton("取消关联");
+            _btnUnassociate.ToolTipText = "取消 .lbf 文件与本程序的关联并恢复默认图标";
+            _btnUnassociate.Click += delegate { UnassociateLbfFiles(); };
+
             _toolStrip.Items.Add(_btnOpen);
             _toolStrip.Items.Add(_btnSave);
             _toolStrip.Items.Add(_btnSaveAs);
@@ -158,6 +160,11 @@ namespace BioShockLbfViewer
             _toolStrip.Items.Add(_btnImportCsv);
             _toolStrip.Items.Add(new ToolStripSeparator());
             _toolStrip.Items.Add(_btnValidate);
+            _toolStrip.Items.Add(new ToolStripSeparator());
+            _toolStrip.Items.Add(_btnAssociate);
+            _toolStrip.Items.Add(_btnUnassociate);
+
+            UpdateAssociationButtonState();
 
             // Compact Filter Bar
             _filterPanel = new FlowLayoutPanel();
@@ -351,7 +358,7 @@ namespace BioShockLbfViewer
             Panel detailHeader = new Panel { Dock = DockStyle.Top, Height = 24 };
             _lblDetailInfo = new Label
             {
-                Text = "提示：支持 BS1 / BS1R / BS2 / BS2R 全部 4 个版本；拖入 .lbf 打开，拖入文件夹可打包，拖入 .csv 可导入。",
+                Text = "提示：支持全部 4 个版本；GUI 与 CSV/命令行统一使用转义符表示换行 (\\n / \\r)，编辑框按回车或粘贴多行会自动转为 \\n。",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft
             };
@@ -389,10 +396,12 @@ namespace BioShockLbfViewer
             {
                 Dock = DockStyle.Fill,
                 Multiline = true,
-                AcceptsReturn = true,
+                WordWrap = true,
+                AcceptsReturn = false,
                 ScrollBars = ScrollBars.Vertical,
                 Enabled = false
             };
+            _txtDetailValue.KeyDown += TxtDetailValue_KeyDown;
             _txtDetailValue.TextChanged += TxtDetailValue_TextChanged;
 
             _detailSplit.Panel1.Controls.Add(_txtRefValue);
@@ -417,7 +426,47 @@ namespace BioShockLbfViewer
 
             _grid.RowTemplate.Height = Math.Max(21, Font.Height + 6);
             _grid.ColumnHeadersHeight = Math.Max(24, Font.Height + 8);
-            _split.SplitterDistance = Math.Max(200, _split.Height - 190);
+        }
+
+        private void CommitGridEdit()
+        {
+            if (_grid != null && _grid.IsCurrentCellInEditMode)
+            {
+                _grid.EndEdit();
+            }
+        }
+
+        private void MainForm_Shown(object sender, EventArgs e)
+        {
+            int targetBottomHeight = Math.Max(_split.Panel2MinSize, Font.Height * 11);
+            int dist = _split.ClientSize.Height - targetBottomHeight;
+            if (dist > 150 && dist < _split.ClientSize.Height - _split.Panel2MinSize)
+            {
+                _split.SplitterDistance = dist;
+            }
+
+            if (!string.IsNullOrEmpty(_initialLbfPath))
+            {
+                if (Directory.Exists(_initialLbfPath))
+                {
+                    PackDirectoryInteractive(_initialLbfPath);
+                }
+                else if (File.Exists(_initialLbfPath))
+                {
+                    if (string.Equals(Path.GetExtension(_initialLbfPath), ".csv", StringComparison.OrdinalIgnoreCase))
+                    {
+                        MessageBox.Show("请先打开一个 .lbf 文件，再将 .csv 文件拖入窗口导入。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    else
+                    {
+                        LoadArchive(_initialLbfPath);
+                    }
+                }
+                else
+                {
+                    MessageBox.Show("找不到指定路径：\n" + _initialLbfPath, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
         }
 
         private void MainForm_KeyDown(object sender, KeyEventArgs e)
@@ -442,6 +491,7 @@ namespace BioShockLbfViewer
 
         private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
         {
+            CommitGridEdit();
             if (_archive != null && _archive.HasUnsavedChanges())
             {
                 DialogResult dr = MessageBox.Show(
@@ -470,6 +520,7 @@ namespace BioShockLbfViewer
 
         private void MainForm_DragDrop(object sender, DragEventArgs e)
         {
+            CommitGridEdit();
             string[] files = e.Data.GetData(DataFormats.FileDrop) as string[];
             if (files == null || files.Length == 0) return;
 
@@ -504,6 +555,7 @@ namespace BioShockLbfViewer
 
         private void OpenArchiveDialog()
         {
+            CommitGridEdit();
             if (_archive != null && _archive.HasUnsavedChanges())
             {
                 DialogResult dr = MessageBox.Show("当前有未保存的修改，确定要打开新文件并放弃修改吗？", "确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
@@ -524,26 +576,47 @@ namespace BioShockLbfViewer
         private void UnpackCurrentArchiveDialog()
         {
             if (_archive == null) return;
+            CommitGridEdit();
 
             using (FolderBrowserDialog fbd = new FolderBrowserDialog())
             {
                 fbd.Description = "选择解包输出目录 (共 " + _archive.Files.Count + " 个文件):";
+                string archiveParentDir = null;
                 if (!string.IsNullOrEmpty(_archive.FilePath))
                 {
-                    string dir = Path.GetDirectoryName(_archive.FilePath);
-                    if (Directory.Exists(dir))
-                        fbd.SelectedPath = dir;
+                    archiveParentDir = Path.GetDirectoryName(_archive.FilePath);
+                    if (Directory.Exists(archiveParentDir))
+                        fbd.SelectedPath = archiveParentDir;
                 }
 
                 if (fbd.ShowDialog(this) == DialogResult.OK)
                 {
+                    string targetDir = fbd.SelectedPath;
+                    if (!string.IsNullOrEmpty(archiveParentDir) &&
+                        string.Equals(Path.GetFullPath(targetDir).TrimEnd('\\', '/'),
+                                      Path.GetFullPath(archiveParentDir).TrimEnd('\\', '/'),
+                                      StringComparison.OrdinalIgnoreCase))
+                    {
+                        string subDir = Path.Combine(targetDir, _archive.ArchiveName);
+                        DialogResult subPick = MessageBox.Show(
+                            string.Format("你选择了当前 LBF 所在的同级目录。\n\n是否自动解包到子文件夹 \"{0}\" 中（推荐，避免 {1} 个文件散落混入当前目录）？\n\n选“是” -> 解包到 {2}\n选“否” -> 直接解包到当前所选目录",
+                                _archive.ArchiveName, _archive.Files.Count, subDir),
+                            "解包目录确认",
+                            MessageBoxButtons.YesNoCancel,
+                            MessageBoxIcon.Question);
+                        if (subPick == DialogResult.Cancel)
+                            return;
+                        if (subPick == DialogResult.Yes)
+                            targetDir = subDir;
+                    }
+
                     try
                     {
                         Cursor = Cursors.WaitCursor;
-                        long bytes = _archive.UnpackToDirectory(fbd.SelectedPath, null);
+                        long bytes = _archive.UnpackToDirectory(targetDir, null);
                         MessageBox.Show(
                             string.Format("已解包 {0} 个文件 ({1:N0} 字节) [{2}] 到：\n{3}",
-                                _archive.Files.Count, bytes, LbfArchive.FormatLabel(_archive.Format), fbd.SelectedPath),
+                                _archive.Files.Count, bytes, LbfArchive.FormatLabel(_archive.Format), targetDir),
                             "解包完成",
                             MessageBoxButtons.OK,
                             MessageBoxIcon.Information);
@@ -574,18 +647,23 @@ namespace BioShockLbfViewer
 
         private void PackDirectoryInteractive(string inputDir)
         {
+            string fullInputDir = Path.GetFullPath(inputDir).TrimEnd('\\', '/');
+            string defaultLbf = fullInputDir + ".lbf";
             string[] fullPaths = Directory.GetFiles(inputDir);
-            if (fullPaths.Length == 0)
-            {
-                MessageBox.Show("所选目录中没有可打包的文件：\n" + inputDir, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
 
             List<string> names = new List<string>(fullPaths.Length);
             for (int i = 0; i < fullPaths.Length; i++)
-                names.Add(Path.GetFileName(fullPaths[i]));
+            {
+                if (LbfArchive.ShouldIncludeFileForPack(fullPaths[i], defaultLbf))
+                    names.Add(Path.GetFileName(fullPaths[i]));
+            }
 
-            string defaultLbf = inputDir.TrimEnd('\\', '/') + ".lbf";
+            if (names.Count == 0)
+            {
+                MessageBox.Show("所选目录中没有可打包的本地化文本文件：\n" + inputDir, "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             LbfFormat fmt = LbfArchive.DetectDirectoryFormat(names, defaultLbf);
 
             if (fmt == LbfFormat.Auto)
@@ -627,6 +705,12 @@ namespace BioShockLbfViewer
 
                     if (openNow == DialogResult.Yes)
                     {
+                        CommitGridEdit();
+                        if (_archive != null && _archive.HasUnsavedChanges())
+                        {
+                            DialogResult confirm = MessageBox.Show("当前有未保存的修改，确定要打开新打包的 LBF 并放弃当前修改吗？", "确认", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                            if (confirm != DialogResult.Yes) return;
+                        }
                         LoadArchive(sfd.FileName);
                     }
                 }
@@ -641,9 +725,40 @@ namespace BioShockLbfViewer
             }
         }
 
+        private void ClearReferenceArchive()
+        {
+            _refArchive = null;
+            _refMap.Clear();
+            _colRef.Visible = false;
+            _detailSplit.Panel1Collapsed = true;
+            _btnLoadRef.Text = "加载对照 LBF(英文)";
+        }
+
         private void LoadReferenceArchiveDialog()
         {
             if (_archive == null) return;
+            CommitGridEdit();
+
+            if (_refArchive != null)
+            {
+                DialogResult action = MessageBox.Show(
+                    "当前已加载对照原文：" + Path.GetFileName(_refArchive.FilePath) + "\n\n" +
+                    "选“是” -> 更换其他对照 LBF 文件\n" +
+                    "选“否” -> 清除并关闭当前对照列",
+                    "对照 LBF 管理",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Question);
+                if (action == DialogResult.Cancel)
+                    return;
+                if (action == DialogResult.No)
+                {
+                    ClearReferenceArchive();
+                    RunValidation(false);
+                    ApplyFilter();
+                    return;
+                }
+            }
+
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
                 ofd.Title = "选择对照原文 LBF（如 Localizedint.lbf）";
@@ -657,7 +772,8 @@ namespace BioShockLbfViewer
                         RebuildReferenceMap();
                         _colRef.Visible = true;
                         _detailSplit.Panel1Collapsed = false;
-                        _detailSplit.SplitterDistance = _detailSplit.Width / 2;
+                        if (_detailSplit.ClientSize.Width > 120)
+                            _detailSplit.SplitterDistance = _detailSplit.ClientSize.Width / 2;
                         _btnLoadRef.Text = "对照: " + Path.GetFileName(_refArchive.FilePath);
                         RunValidation(false);
                         ApplyFilter();
@@ -687,7 +803,12 @@ namespace BioShockLbfViewer
             try
             {
                 Cursor = Cursors.WaitCursor;
-                _archive = LbfArchive.Load(path);
+                LbfArchive loaded = LbfArchive.Load(path);
+                if (_refArchive != null && _refArchive.Format != loaded.Format)
+                {
+                    ClearReferenceArchive();
+                }
+                _archive = loaded;
 
                 _cmbFile.BeginUpdate();
                 _cmbFile.Items.Clear();
@@ -778,6 +899,7 @@ namespace BioShockLbfViewer
 
         private void RunValidation(bool showDialog)
         {
+            if (showDialog) CommitGridEdit();
             _rowIssues.Clear();
             if (_archive == null) return;
 
@@ -893,10 +1015,10 @@ namespace BioShockLbfViewer
                     e.Value = r.IsQuoted ? "\"" : "";
                     break;
                 case 4:
-                    e.Value = TagValidator.LookupReference(_refMap, r).Replace("\r\n", " ↵ ").Replace("\n", " ↵ ");
+                    e.Value = TagValidator.LookupReference(_refMap, r);
                     break;
                 case 5:
-                    e.Value = r.Value.Replace("\r\n", " ↵ ").Replace("\n", " ↵ ");
+                    e.Value = r.Value;
                     break;
                 case 6:
                     if (_rowIssues.ContainsKey(r))
@@ -916,7 +1038,7 @@ namespace BioShockLbfViewer
 
             JpnRow r = _filteredRows[e.RowIndex];
             string pushed = e.Value != null ? e.Value.ToString() : string.Empty;
-            string newVal = pushed.Replace(" ↵ ", "\r\n").Replace("↵", "\r\n");
+            string newVal = JpnDocument.CollapseNewlines(pushed);
             if (!string.Equals(r.Value, newVal, StringComparison.Ordinal))
             {
                 r.Value = newVal;
@@ -1004,6 +1126,19 @@ namespace BioShockLbfViewer
             }
         }
 
+        private void TxtDetailValue_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter && !e.Control && !e.Alt)
+            {
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+                if (!_txtDetailValue.ReadOnly && _txtDetailValue.Enabled)
+                {
+                    _txtDetailValue.SelectedText = "\\n";
+                }
+            }
+        }
+
         private void TxtDetailValue_TextChanged(object sender, EventArgs e)
         {
             if (_updatingDetail) return;
@@ -1011,6 +1146,26 @@ namespace BioShockLbfViewer
             if (r == null) return;
 
             string newVal = _txtDetailValue.Text;
+            if (newVal.IndexOf('\r') >= 0 || newVal.IndexOf('\n') >= 0)
+            {
+                int sel = _txtDetailValue.SelectionStart;
+                string beforeCaret = sel > 0 ? newVal.Substring(0, Math.Min(sel, newVal.Length)) : string.Empty;
+                string escapedBefore = JpnDocument.CollapseNewlines(beforeCaret);
+                string escapedAll = JpnDocument.CollapseNewlines(newVal);
+
+                _updatingDetail = true;
+                try
+                {
+                    _txtDetailValue.Text = escapedAll;
+                    _txtDetailValue.SelectionStart = Math.Min(escapedBefore.Length, escapedAll.Length);
+                }
+                finally
+                {
+                    _updatingDetail = false;
+                }
+                newVal = escapedAll;
+            }
+
             if (!string.Equals(r.Value, newVal, StringComparison.Ordinal))
             {
                 r.Value = newVal;
@@ -1063,6 +1218,7 @@ namespace BioShockLbfViewer
         private bool SaveArchive(bool saveAs)
         {
             if (_archive == null) return false;
+            CommitGridEdit();
 
             if (_rowIssues.Count > 0)
             {
@@ -1113,6 +1269,7 @@ namespace BioShockLbfViewer
         private void ExportCsvDialog()
         {
             if (_archive == null) return;
+            CommitGridEdit();
 
             bool exportFilteredOnly = false;
             if (_filteredRows.Count < _allRows.Count)
@@ -1177,6 +1334,7 @@ namespace BioShockLbfViewer
         private void ImportCsvDialog()
         {
             if (_archive == null) return;
+            CommitGridEdit();
             using (OpenFileDialog ofd = new OpenFileDialog())
             {
                 ofd.Title = "导入 CSV";
@@ -1217,6 +1375,47 @@ namespace BioShockLbfViewer
             finally
             {
                 Cursor = Cursors.Default;
+            }
+        }
+
+        private void UpdateAssociationButtonState()
+        {
+            bool assoc = FileAssociation.IsAssociated();
+            _btnAssociate.Text = assoc ? "已关联 .lbf ✓" : "关联 .lbf";
+        }
+
+        private void AssociateLbfFiles()
+        {
+            try
+            {
+                string warn;
+                FileAssociation.Associate(out warn);
+                UpdateAssociationButtonState();
+
+                string msg = "已成功关联 .lbf 文件到当前程序：\n" + FileAssociation.GetExecutablePath() +
+                             "\n\n现在可以双击任意 .lbf 文件直接打开，并显示专属 LBF 文件图标。";
+                if (!string.IsNullOrEmpty(warn))
+                    msg += "\n\n提示：\n" + warn;
+
+                MessageBox.Show(msg, "关联成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("关联 .lbf 文件失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void UnassociateLbfFiles()
+        {
+            try
+            {
+                FileAssociation.Unassociate();
+                UpdateAssociationButtonState();
+                MessageBox.Show("已取消 .lbf 文件与本程序的关联。", "取消关联", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("取消关联失败：\n" + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 

@@ -17,16 +17,18 @@
 
 ```text
 BioShockLBFTool/
-├── lbf_tool.exe             # CLI + GUI 二合一单文件可执行程序 (.NET Framework 4.8)
+├── lbf_tool.exe             # CLI + GUI 二合一单文件可执行程序 (内嵌程序图标与 LBF 文件关联图标)
 ├── lbf_tool_src/            # 统一源码目录
 │   ├── Program.cs           # CLI / GUI 自动分流入口与命令行子命令实现
 │   ├── LbfArchive.cs        # BS1/BS1R 与 BS2/BS2R 自动识别、无损读写、目录解包与打包引擎
-│   ├── MainForm.cs          # 可视化编辑器窗口（支持表格编辑、目录解包/打包、对照原文、CSV 导入导出）
+│   ├── MainForm.cs          # 可视化编辑器窗口（支持表格编辑、目录解包/打包、文件关联、CSV 导入导出）
+│   ├── FileAssociation.cs   # Windows .lbf 文件图标关联与取消关联（免管理员权限，写入当前用户 HKCU）
 │   ├── JpnParser.cs         # Unreal 本地化键值与结构体数组无损解析器
 │   ├── CsvHelper.cs         # UTF-8 BOM Excel CSV 导出与导入
 │   ├── TagValidator.cs      # 对照英文 LBF 与标签/占位符/快捷键校验
+│   ├── icons/               # 像素风格灯塔程序图标 (app.ico) 与 LBF 文档关联图标 (lbf_file.ico)
+│   ├── app.rc / app.res     # Win32 双图标 + Per-Monitor V2 高分屏清单资源
 │   ├── LbfTool.csproj       # 项目文件
-│   ├── app.manifest         # Per-Monitor V2 高分屏 DPI 清单
 │   └── build.bat            # 一键编译脚本（使用系统自带 .NET 4.x csc.exe）
 └── README.md
 ```
@@ -43,8 +45,10 @@ BioShockLBFTool/
 - **自动识别版本**：标题栏和底部状态栏实时显示当前归档格式（`[BS1/BS1R]` 或 `[BS2/BS2R]`），保存时自动按原格式无损写回。
 - **目录解包 / 从目录打包**：工具栏内置「解包到目录」与「从目录打包」按钮，也可直接把解包后的文件夹拖入窗口打包。
 - **结构体数组自动展开（默认开启）**：自动将 UnrealScript 结构体数组 `((text="...",speaker="..."),...)` 展开为 `subtitles[0].text` 等独立行，避免超出 Excel 单元格 32,767 字符上限。
+- **统一单行转义显示（避免换行混乱）**：GUI 表格、底部编辑框与命令行 CSV 导入/导出统一采用字面转义符（如换行统一显示为 `\n`、回车为 `\r`），导出 CSV 严格单行一条，在编辑框按回车或粘贴多行文本时也会自动转义为 `\n`。
 - **英文对照与标签校验**：支持加载任意版本的 `Localizedint.lbf` 作为对照原文列，并一键校验 `<Mapping=...>`、`<img>`、`%s`/`%d`、`(&Key)` 是否遗漏或多余。
 - **Excel CSV 导出 / 导入**：导出为 **UTF-8 BOM** 编码的 `.csv`（Excel 双击无乱码），修改 `Value` 列后可直接拖入窗口或点击「导入 CSV」回写。
+- **一键 `.lbf` 文件关联 / 取消关联**：工具栏内置「关联 .lbf」与「取消关联」按钮（免管理员权限），关联后所有 `.lbf` 文件会显示专属像素风格 `LBF` 文档图标（内嵌于单文件 `lbf_tool.exe` 中，无需外挂 `.ico` 文件），双击任意 `.lbf` 即可直接在可视化编辑器中打开。
 
 ## 2. 命令行模式 (CLI)
 
@@ -72,6 +76,10 @@ lbf_tool.exe import-csv bs2r\Localizedjpn.lbf export.csv Localizedjpn_new.lbf
 
 :: 从命令行打开可视化窗口
 lbf_tool.exe gui [bs2r\Localizedjpn.lbf]
+
+:: 关联 / 取消关联系统的 .lbf 文件图标与双击打开
+lbf_tool.exe associate
+lbf_tool.exe unassociate
 
 :: 单路径快捷模式（传入文件自动解包，传入目录自动打包）
 lbf_tool.exe bs2r\Localizedjpn.lbf

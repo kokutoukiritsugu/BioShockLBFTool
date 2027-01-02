@@ -5,7 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>lbf_tool</AssemblyName>
     <RootNamespace>BioShockLbfViewer</RootNamespace>
-    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Win32Resource>app.res</Win32Resource>
     <OutDir>..\</OutDir>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>

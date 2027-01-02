@@ -9,7 +9,7 @@ namespace BioShockLbfViewer
         public string SubPath { get; set; }
         public int QuoteStart { get; set; }
         public int QuoteLength { get; set; }
-        // Stored with \n expanded to \r\n for editing
+        // Stored in unified escaped form (e.g. literal \n, \r) across GUI, CSV, and CLI
         public string OriginalValue { get; set; }
         public string Value { get; set; }
 
@@ -38,6 +38,7 @@ namespace BioShockLbfViewer
         public bool IsPlainQuoted { get; set; }
 
         public List<JpnStringSpan> Spans { get; set; }
+        public bool HasStructuralRawChange { get; private set; }
 
         public bool HasExpandedSpans
         {
@@ -49,9 +50,7 @@ namespace BioShockLbfViewer
             get
             {
                 if (!IsKeyValue) return false;
-                if (!string.Equals(OriginalRawValue, BuildCurrentRawValue(), StringComparison.Ordinal))
-                    return true;
-                return false;
+                return !string.Equals(OriginalRawValue, BuildCurrentRawValue(), StringComparison.Ordinal);
             }
         }
 
@@ -60,17 +59,21 @@ namespace BioShockLbfViewer
             if (Spans == null || Spans.Count == 0)
                 return RawValue;
 
-            bool anySpanModified = false;
-            for (int i = 0; i < Spans.Count; i++)
+            // If RawValue itself was replaced structurally, rebuild using current span values against RawValue
+            bool anySpanDiffFromRaw = false;
+            if (!HasStructuralRawChange)
             {
-                if (Spans[i].IsModified)
+                for (int i = 0; i < Spans.Count; i++)
                 {
-                    anySpanModified = true;
-                    break;
+                    if (Spans[i].IsModified)
+                    {
+                        anySpanDiffFromRaw = true;
+                        break;
+                    }
                 }
+                if (!anySpanDiffFromRaw)
+                    return RawValue;
             }
-            if (!anySpanModified)
-                return RawValue;
 
             StringBuilder sb = new StringBuilder(RawValue.Length + 64);
             int cursor = 0;
@@ -88,8 +91,8 @@ namespace BioShockLbfViewer
         }
 
         /// <summary>
-        /// Gets the editable text for a non-expanded row:
-        /// outer quotes stripped if IsPlainQuoted, and literal \n expanded to \r\n.
+        /// Gets the editable text for a non-expanded row in unified escaped form (\n, \r preserved literally):
+        /// outer quotes stripped &amp; inner quotes unescaped if IsPlainQuoted.
         /// </summary>
         public string GetPlainEditableValue()
         {
@@ -97,9 +100,9 @@ namespace BioShockLbfViewer
             if (IsPlainQuoted && curRaw.Length >= 2 && curRaw[0] == '"' && curRaw[curRaw.Length - 1] == '"')
             {
                 string inner = curRaw.Substring(1, curRaw.Length - 2);
-                return JpnDocument.ExpandNewlines(inner);
+                return JpnDocument.UnescapeUnrealQuotedInner(inner);
             }
-            return JpnDocument.ExpandNewlines(curRaw);
+            return curRaw;
         }
 
         public string GetPlainOriginalEditableValue()
@@ -108,30 +111,94 @@ namespace BioShockLbfViewer
                 OriginalRawValue[0] == '"' && OriginalRawValue[OriginalRawValue.Length - 1] == '"')
             {
                 string inner = OriginalRawValue.Substring(1, OriginalRawValue.Length - 2);
-                return JpnDocument.ExpandNewlines(inner);
+                return JpnDocument.UnescapeUnrealQuotedInner(inner);
             }
-            return JpnDocument.ExpandNewlines(OriginalRawValue);
+            return OriginalRawValue;
         }
 
         /// <summary>
         /// Updates a non-expanded row from editable text (real newlines collapsed back to \n,
-        /// re-wrapped in quotes if quoted is true).
+        /// inner quotes escaped &amp; re-wrapped in quotes if quoted is true).
+        /// Also reconciles Span baselines against OriginalRawValue so switching back to expanded view preserves modification state.
         /// </summary>
         public void SetPlainEditableValue(string editableValue, bool quoted)
         {
-            string collapsed = JpnDocument.CollapseNewlines(editableValue ?? string.Empty);
             IsPlainQuoted = quoted;
             if (quoted)
-                RawValue = "\"" + collapsed + "\"";
+            {
+                RawValue = "\"" + JpnDocument.EscapeUnrealString(editableValue ?? string.Empty) + "\"";
+            }
             else
-                RawValue = collapsed;
-            Spans = JpnDocument.ParseUnrealSpans(RawValue);
+            {
+                RawValue = JpnDocument.CollapseNewlines(editableValue ?? string.Empty);
+            }
+
+            List<JpnStringSpan> newSpans = JpnDocument.ParseUnrealSpans(RawValue);
+            List<JpnStringSpan> origSpans = JpnDocument.ParseUnrealSpans(OriginalRawValue);
+
+            HasStructuralRawChange = !string.Equals(RawValue, OriginalRawValue, StringComparison.Ordinal);
+
+            if (newSpans != null && origSpans != null)
+            {
+                Dictionary<string, string> origByPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < origSpans.Count; i++)
+                {
+                    origByPath[origSpans[i].SubPath] = origSpans[i].OriginalValue;
+                }
+
+                bool allPathsMatched = (newSpans.Count == origSpans.Count);
+                for (int i = 0; i < newSpans.Count; i++)
+                {
+                    string origVal;
+                    if (origByPath.TryGetValue(newSpans[i].SubPath, out origVal))
+                    {
+                        newSpans[i].OriginalValue = origVal;
+                    }
+                    else
+                    {
+                        allPathsMatched = false;
+                    }
+                }
+
+                if (allPathsMatched)
+                {
+                    // Check if non-span structural text outside quotes is identical to OriginalRawValue
+                    StringBuilder testRebuild = new StringBuilder(RawValue.Length);
+                    int cursor = 0;
+                    for (int i = 0; i < newSpans.Count; i++)
+                    {
+                        JpnStringSpan sp = newSpans[i];
+                        testRebuild.Append(RawValue, cursor, sp.QuoteStart - cursor);
+                        testRebuild.Append('"');
+                        testRebuild.Append(JpnDocument.EscapeUnrealString(sp.OriginalValue));
+                        testRebuild.Append('"');
+                        cursor = sp.QuoteStart + sp.QuoteLength;
+                    }
+                    testRebuild.Append(RawValue, cursor, RawValue.Length - cursor);
+                    if (string.Equals(testRebuild.ToString(), OriginalRawValue, StringComparison.Ordinal))
+                    {
+                        // Only string span values changed! Keep OriginalRawValue & origSpans geometry intact
+                        // so individual Span edits and Revert() remain 100% consistent with OriginalRawValue.
+                        for (int i = 0; i < origSpans.Count; i++)
+                        {
+                            origSpans[i].Value = newSpans[i].Value;
+                        }
+                        RawValue = OriginalRawValue;
+                        HasStructuralRawChange = false;
+                        Spans = origSpans;
+                        return;
+                    }
+                }
+            }
+
+            Spans = newSpans;
         }
 
         public void RevertRaw()
         {
             RawValue = OriginalRawValue;
             IsPlainQuoted = OriginalIsPlainQuoted;
+            HasStructuralRawChange = false;
             Spans = JpnDocument.ParseUnrealSpans(RawValue);
         }
 
@@ -143,6 +210,7 @@ namespace BioShockLbfViewer
             RawValue = finalVal;
             OriginalIsPlainQuoted = JpnDocument.DetectPlainQuoted(finalVal);
             IsPlainQuoted = OriginalIsPlainQuoted;
+            HasStructuralRawChange = false;
             Spans = JpnDocument.ParseUnrealSpans(RawValue);
         }
     }
@@ -191,7 +259,7 @@ namespace BioShockLbfViewer
             get { return Span != null ? Span.Value : Line.GetPlainEditableValue(); }
             set
             {
-                string v = JpnDocument.NormalizeNewlinesToCrlf(value ?? string.Empty);
+                string v = JpnDocument.CollapseNewlines(value ?? string.Empty);
                 if (Span != null)
                 {
                     Span.Value = v;
@@ -205,10 +273,9 @@ namespace BioShockLbfViewer
 
         public void SetValueAndQuoted(string value, bool quoted)
         {
-            string v = JpnDocument.NormalizeNewlinesToCrlf(value ?? string.Empty);
+            string v = JpnDocument.CollapseNewlines(value ?? string.Empty);
             if (Span != null)
             {
-                // Struct spans are always quoted in UnrealScript
                 Span.Value = v;
             }
             else
@@ -219,12 +286,17 @@ namespace BioShockLbfViewer
 
         public bool IsModified
         {
-            get { return Span != null ? Span.IsModified : Line.IsModified; }
+            get
+            {
+                if (Span != null)
+                    return Span.IsModified || Line.HasStructuralRawChange;
+                return Line.IsModified;
+            }
         }
 
         public void Revert()
         {
-            if (Span != null)
+            if (Span != null && !Line.HasStructuralRawChange)
                 Span.Value = Span.OriginalValue;
             else
                 Line.RevertRaw();
@@ -283,33 +355,38 @@ namespace BioShockLbfViewer
             return sb.ToString();
         }
 
+        private static bool IsQuoteEscaped(string s, int quoteIndex)
+        {
+            int backslashes = 0;
+            int k = quoteIndex - 1;
+            while (k >= 0 && s[k] == '\\')
+            {
+                backslashes++;
+                k--;
+            }
+            return (backslashes % 2) == 1;
+        }
+
         public static bool DetectPlainQuoted(string rawValue)
         {
             if (string.IsNullOrEmpty(rawValue) || rawValue.Length < 2)
                 return false;
             if (rawValue[0] != '"' || rawValue[rawValue.Length - 1] != '"')
                 return false;
-            // Ensure there is no unescaped quote in the middle
+            if (IsQuoteEscaped(rawValue, rawValue.Length - 1))
+                return false;
+
             for (int i = 1; i < rawValue.Length - 1; i++)
             {
-                if (rawValue[i] == '"' && rawValue[i - 1] != '\\')
+                if (rawValue[i] == '"' && !IsQuoteEscaped(rawValue, i))
                     return false;
             }
             return true;
         }
 
         /// <summary>
-        /// Converts literal "\n" (two chars) into Windows newline "\r\n" for GUI & Excel editing.
-        /// </summary>
-        public static string ExpandNewlines(string s)
-        {
-            if (string.IsNullOrEmpty(s) || s.IndexOf("\\n", StringComparison.Ordinal) < 0)
-                return s ?? string.Empty;
-            return s.Replace("\\n", "\r\n");
-        }
-
-        /// <summary>
-        /// Converts real newlines ("\r\n", "\n", "\r") back into literal "\n" for .jpn storage.
+        /// Escapes any real newline characters ("\r\n", "\n", "\r") into literal "\n"
+        /// so GUI, CSV, CLI, and .jpn storage all share one consistent single-line escaped representation.
         /// </summary>
         public static string CollapseNewlines(string s)
         {
@@ -320,13 +397,99 @@ namespace BioShockLbfViewer
             return s.Replace("\r\n", "\\n").Replace("\r", "\\n").Replace("\n", "\\n");
         }
 
-        public static string NormalizeNewlinesToCrlf(string s)
+        /// <summary>
+        /// Unescapes a quoted Unreal string's inner text (between outer quotes):
+        /// handles \" -> " and \\ immediately before " or end-of-string, while preserving single backslashes like \r, \n, c:\MyPath.
+        /// </summary>
+        public static string UnescapeUnrealQuotedInner(string inner)
         {
-            if (string.IsNullOrEmpty(s))
-                return string.Empty;
-            if (s.IndexOf('\r') < 0 && s.IndexOf('\n') < 0)
-                return s;
-            return s.Replace("\r\n", "\n").Replace("\r", "\n").Replace("\n", "\r\n");
+            if (string.IsNullOrEmpty(inner) || inner.IndexOf('\\') < 0)
+                return inner ?? string.Empty;
+
+            StringBuilder sb = new StringBuilder(inner.Length);
+            int i = 0;
+            int n = inner.Length;
+            while (i < n)
+            {
+                if (inner[i] == '\\')
+                {
+                    int runStart = i;
+                    while (i < n && inner[i] == '\\')
+                        i++;
+                    int runLen = i - runStart;
+
+                    // If this run of backslashes precedes a quote '"' or the closing quote (end of inner string),
+                    // pairs of '\\' were escaped backslashes, and an odd trailing '\' escapes '"'.
+                    if (i == n)
+                    {
+                        sb.Append('\\', runLen / 2);
+                    }
+                    else if (inner[i] == '"')
+                    {
+                        sb.Append('\\', runLen / 2);
+                        if ((runLen % 2) == 1)
+                        {
+                            sb.Append('"');
+                            i++;
+                        }
+                    }
+                    else
+                    {
+                        sb.Append('\\', runLen);
+                    }
+                }
+                else
+                {
+                    sb.Append(inner[i]);
+                    i++;
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Escapes editable text for storage inside outer quotes "...":
+        /// collapses real newlines to \n, escapes " -> \", and doubles backslashes only when immediately preceding " or end-of-string
+        /// so single backslashes like \r, \n, c:\MyPath remain untouched.
+        /// </summary>
+        public static string EscapeUnrealString(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            string collapsed = CollapseNewlines(s);
+            StringBuilder sb = new StringBuilder(collapsed.Length + 8);
+            int i = 0;
+            int n = collapsed.Length;
+            while (i < n)
+            {
+                char c = collapsed[i];
+                if (c == '\\')
+                {
+                    int runStart = i;
+                    while (i < n && collapsed[i] == '\\')
+                        i++;
+                    int runLen = i - runStart;
+
+                    if (i == n || collapsed[i] == '"')
+                    {
+                        sb.Append('\\', runLen * 2);
+                    }
+                    else
+                    {
+                        sb.Append('\\', runLen);
+                    }
+                }
+                else if (c == '"')
+                {
+                    sb.Append("\\\"");
+                    i++;
+                }
+                else
+                {
+                    sb.Append(c);
+                    i++;
+                }
+            }
+            return sb.ToString();
         }
 
         public static JpnDocument Parse(string fileName, string text)
@@ -412,22 +575,6 @@ namespace BioShockLbfViewer
             }
 
             return doc;
-        }
-
-        public static string EscapeUnrealString(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return string.Empty;
-            string collapsed = CollapseNewlines(s);
-            StringBuilder sb = new StringBuilder(collapsed.Length);
-            for (int i = 0; i < collapsed.Length; i++)
-            {
-                char c = collapsed[i];
-                if (c == '"')
-                    sb.Append("\\\"");
-                else
-                    sb.Append(c);
-            }
-            return sb.ToString();
         }
 
         public static List<JpnStringSpan> ParseUnrealSpans(string rawValue)
@@ -568,34 +715,24 @@ namespace BioShockLbfViewer
 
             int start = pos;
             pos++;
-            StringBuilder decoded = new StringBuilder();
 
             while (pos < s.Length)
             {
-                char c = s[pos];
-                if (c == '\\' && pos + 1 < s.Length && s[pos + 1] == '"')
+                if (s[pos] == '"' && !IsQuoteEscaped(s, pos))
                 {
-                    decoded.Append('"');
-                    pos += 2;
-                }
-                else if (c == '"')
-                {
+                    string inner = s.Substring(start + 1, pos - start - 1);
                     pos++;
-                    string expanded = ExpandNewlines(decoded.ToString());
+                    string decoded = UnescapeUnrealQuotedInner(inner);
                     JpnStringSpan span = new JpnStringSpan();
                     span.SubPath = subPath;
                     span.QuoteStart = start;
                     span.QuoteLength = pos - start;
-                    span.OriginalValue = expanded;
-                    span.Value = expanded;
+                    span.OriginalValue = decoded;
+                    span.Value = decoded;
                     spans.Add(span);
                     return true;
                 }
-                else
-                {
-                    decoded.Append(c);
-                    pos++;
-                }
+                pos++;
             }
 
             return false;

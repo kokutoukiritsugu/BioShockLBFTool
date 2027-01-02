@@ -18,6 +18,13 @@ namespace BioShockLbfViewer
     {
         public static void Export(string csvPath, IList<JpnRow> rows, Dictionary<string, string> refMap)
         {
+            if (string.IsNullOrEmpty(csvPath))
+                throw new ArgumentNullException("csvPath");
+
+            string outDir = Path.GetDirectoryName(Path.GetFullPath(csvPath));
+            if (!string.IsNullOrEmpty(outDir) && !Directory.Exists(outDir))
+                Directory.CreateDirectory(outDir);
+
             // UTF-8 with BOM so Microsoft Excel opens CJK text without mojibake
             UTF8Encoding utf8Bom = new UTF8Encoding(true);
             bool hasRef = (refMap != null && refMap.Count > 0);
@@ -33,8 +40,8 @@ namespace BioShockLbfViewer
                 for (int i = 0; i < rows.Count; i++)
                 {
                     JpnRow r = rows[i];
-                    string excelOrig = (r.OriginalValue ?? string.Empty).Replace("\r\n", "\n");
-                    string excelVal = (r.Value ?? string.Empty).Replace("\r\n", "\n");
+                    string excelOrig = JpnDocument.CollapseNewlines(r.OriginalValue ?? string.Empty);
+                    string excelVal = JpnDocument.CollapseNewlines(r.Value ?? string.Empty);
 
                     sw.Write(EscapeField(r.FileName));
                     sw.Write(',');
@@ -50,7 +57,7 @@ namespace BioShockLbfViewer
                     sw.Write(',');
                     if (hasRef)
                     {
-                        string refText = TagValidator.LookupReference(refMap, r).Replace("\r\n", "\n");
+                        string refText = JpnDocument.CollapseNewlines(TagValidator.LookupReference(refMap, r));
                         sw.Write(EscapeField(refText));
                         sw.Write(',');
                     }
@@ -127,7 +134,7 @@ namespace BioShockLbfViewer
                 if (colDup >= 0)
                     int.TryParse(GetField(rec, colDup), out dupIndex);
                 string subPath = colSub >= 0 ? GetField(rec, colSub) : string.Empty;
-                string newValue = JpnDocument.NormalizeNewlinesToCrlf(GetField(rec, colValue));
+                string newValue = JpnDocument.CollapseNewlines(GetField(rec, colValue));
 
                 string id = MakeRowId(file, section, key, dupIndex, subPath);
                 JpnRow target;
