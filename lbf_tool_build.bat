@@ -1,6 +1,6 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0lbf_tool_src"
 set CSC=%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 if not exist "%CSC%" set CSC=%SystemRoot%\Microsoft.NET\Framework\v4.0.30319\csc.exe
 if not exist "%CSC%" (
@@ -12,4 +12,4 @@ if errorlevel 1 (
     echo Build failed!
     exit /b 1
 )
-echo Built ..\lbf_tool.exe successfully.
+echo Built lbf_tool.exe successfully.

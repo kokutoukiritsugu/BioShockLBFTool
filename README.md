@@ -26,6 +26,7 @@
 ```text
 BioShockLBFTool/
 ├── lbf_tool.exe             # CLI + GUI 二合一单文件可执行程序 (内嵌程序图标与 LBF 文件关联图标)
+├── lbf_tool_build.bat       # 一键编译脚本（使用系统自带 .NET 4.x csc.exe 输出 lbf_tool.exe）
 ├── lbf_tool_src/            # 统一源码目录
 │   ├── Program.cs           # CLI / GUI 自动分流入口与命令行子命令实现
 │   ├── LbfArchive.cs        # BS1/BS1R 与 BS2/BS2R 自动识别、无损读写、目录解包与打包引擎
@@ -36,8 +37,7 @@ BioShockLBFTool/
 │   ├── TagValidator.cs      # 对照英文 LBF 与标签/占位符/快捷键校验
 │   ├── icons/               # 像素风格灯塔程序图标 (app.ico) 与 LBF 文档关联图标 (lbf_file.ico)
 │   ├── app.rc / app.res     # Win32 双图标 + Per-Monitor V2 高分屏清单资源
-│   ├── LbfTool.csproj       # 项目文件
-│   └── build.bat            # 一键编译脚本（使用系统自带 .NET 4.x csc.exe）
+│   └── LbfTool.csproj       # 项目文件
 ├── docs/                    # README 界面与命令行预览截图
 └── README.md
 ```
@@ -98,4 +98,4 @@ lbf_tool.exe bs2r\Localizedjpn
 
 ## 重新编译
 
-运行 `lbf_tool_src\build.bat`（使用 Windows 系统自带 `.NET Framework 4.x` `csc.exe`，无需额外安装编译环境，输出到根目录 `lbf_tool.exe`）。
+运行根目录下的 `lbf_tool_build.bat`（使用 Windows 系统自带 `.NET Framework 4.x` `csc.exe`，无需额外安装编译环境，直接输出到根目录 `lbf_tool.exe`）。
